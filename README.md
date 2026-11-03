@@ -6,7 +6,7 @@
 
 <hr />
 <p align="center" style="font-size: 18px;">
- <a href="#-installation">Install Instructions</a> | <a href="https://github.com/mrgame54/kRemover/releases/latest">Latest Release</a>
+ <a href="#-installation">Install Instructions</a> | <a href="https://github.com/mrgame54/kRemover/releases/latest">Latest Release </a> | <a href="https://copr.fedorainfracloud.org/coprs/mrgame54/kRemover/">copr Repo</a>
 </p>
 
 ## A deep-cleaning uninstaller for Fedora (DNF-based Distros)
@@ -64,7 +64,13 @@ Make sure following Dependencies are installed:
 
 ### 🚀 Installation
 
-**Option 1: Install via RPM (Recommended)**
+**Option 1: Install via copr (Recommended)**
+1. Paste into terminal and you are done! 
+```bash
+sudo dnf copr enable mrgame54/kRemover
+sudo dnf install kremover
+```
+**Option 2: Install via RPM**
 1. Download the latest `.rpm` installer from the [**Releases**](https://github.com/mrgame54/kRemover/releases/latest) page.
 2. Open your terminal and navigate to the folder where you downloaded the .rpm (usually Downloads):
 ```bash
@@ -74,7 +80,7 @@ cd ~/Downloads
 ```bash
 sudo dnf install ./kremover-*.rpm
 ```
-**Option 2: Compile from Source**
+**Option 3: Compile from Source**
 
 If you prefer to build the RPM package yourself from scratch, please refer to the [**Build Instructions**](build.md).
 
