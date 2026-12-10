@@ -4,39 +4,16 @@ from PySide6.QtUiTools import QUiLoader
 from PySide6.QtCore import QFile, QObject, QThread, Signal, Qt, QSize
 from PySide6.QtWidgets import QApplication, QMessageBox, QTreeWidgetItem, QListWidgetItem
 from PySide6.QtGui import QIcon
-from src.backend import scan_app_leftovers, move_to_trash, remove_rpm_package, get_installed_packages
+from src.backend import scan_app_leftovers, move_to_trash, remove_rpm_package, get_package_catalog
 import src.resources_rc
-
-# optimization for faster loading
-class PackageLoaderThread(QThread):
-    finished_loading = Signal(list, list) 
-
-    def __init__(self, packages):
-        super().__init__()
-        self.packages = packages
-
-    def run(self):
-        apps_with_logos = []
-        apps_without_logos = []
-        
-        for app_name in self.packages:
-            if QIcon.hasThemeIcon(app_name):
-                apps_with_logos.append(app_name)
-            else:
-                apps_without_logos.append(app_name)
-                
-        apps_with_logos.sort()
-        apps_without_logos.sort()
-        
-        self.finished_loading.emit(apps_with_logos, apps_without_logos)
 
 # thread classes
 class LoadAppsThread(QThread):
-    finished_signal = Signal(list)
+    finished_signal = Signal(dict)
     def run(self):
         # Fetches the RPM list in the background so the app opens instantly
-        packages = get_installed_packages()
-        self.finished_signal.emit(packages)
+        catalog = get_package_catalog()
+        self.finished_signal.emit(catalog)
 
 class ScanThread(QThread):
     finished_signal = Signal(dict)
@@ -102,43 +79,60 @@ class KRemoverApp(QObject):
         self.window.app_list.itemClicked.connect(self.on_app_selected)
         self.window.actionAbout.triggered.connect(self.show_about_dialog)
         
-        # start fetching the packages in the background directly
+        # size hint for app list
+        self.window.app_list.setIconSize(QSize(32, 32))
+        self.window.app_list.setSpacing(2)
+
+        # show a loading message, then fetch the packages in the background
+        self.window.app_list.addItem("Loading packages...")
+        self.window.app_list.setEnabled(False)
         self.load_apps_thread = LoadAppsThread()
         self.load_apps_thread.finished_signal.connect(self.on_apps_loaded)
         self.load_apps_thread.start()
 
-        # size hint for app list 
-        self.window.app_list.setIconSize(QSize(32, 32)) 
-        self.window.app_list.setSpacing(2) 
-
-    def on_apps_loaded(self, packages):
-        # show a loading message in the UI so the user knows it is working
-        self.window.app_list.clear()
-        self.window.app_list.addItem("Loading packages... Please wait.")
-        self.window.app_list.setEnabled(False)
-
-        # start the background thread
-        self.loader_thread = PackageLoaderThread(packages)
-        self.loader_thread.finished_loading.connect(self.populate_list)
-        self.loader_thread.start()
-
-    def populate_list(self, apps_with_logos, apps_without_logos):
-        self.window.app_list.clear()
-        self.window.app_list.setEnabled(True)
-        
+    def on_apps_loaded(self, catalog):
+        app_list = self.window.app_list
         fallback_icon = QIcon.fromTheme("package-x-generic")
-        prioritized_packages = apps_with_logos + apps_without_logos
-        
-        for app_name in prioritized_packages:
-            item = QListWidgetItem(app_name)
-            icon = QIcon.fromTheme(app_name, fallback_icon)
+
+        app_list.setUpdatesEnabled(False)
+        app_list.clear()
+
+        # real applications first (they have a launcher + icon), then the rest.
+        # Icon names come straight from the .desktop files, so there is no
+        # slow per-package theme search anymore.
+        for pkg, info in catalog["apps"].items():
+            item = QListWidgetItem(pkg)
+            icon_name = info.get("icon")
+            icon = fallback_icon
+            if icon_name:
+                if icon_name.startswith("/"):
+                    icon = QIcon(icon_name)
+                else:
+                    icon = QIcon.fromTheme(icon_name, fallback_icon)
             item.setIcon(icon)
-            self.window.app_list.addItem(item)
+            if info.get("name"):
+                item.setToolTip(info["name"])
+            app_list.addItem(item)
+
+        for pkg in catalog["others"]:
+            item = QListWidgetItem(pkg)
+            item.setIcon(fallback_icon)
+            app_list.addItem(item)
+
+        app_list.setEnabled(True)
+        app_list.setUpdatesEnabled(True)
+
+        # apply a filter the user may have typed while loading
+        self.filter_app_list(self.window.search_input.text())
 
     def filter_app_list(self, text):
-        for i in range(self.window.app_list.count()):
-            item = self.window.app_list.item(i)
-            item.setHidden(text.lower() not in item.text().lower())
+        app_list = self.window.app_list
+        text = text.lower()
+        app_list.setUpdatesEnabled(False)
+        for i in range(app_list.count()):
+            item = app_list.item(i)
+            item.setHidden(text not in item.text().lower())
+        app_list.setUpdatesEnabled(True)
 
     def on_app_selected(self, item):
         self.window.scan_btn.setEnabled(True)

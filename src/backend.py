@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import send2trash
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 # check how backend Output should look like
 """
@@ -177,29 +178,141 @@ def remove_rpm_package(app_name: str) -> dict:
     except Exception as e:
         return {"success": False, "message": "An unexpected error occurred.", "details": str(e)}
 
-# fetch installed packages 
-def get_installed_packages() -> list:
-    try:
-        # rpm -qa lists all packages. --queryformat '%{NAME}\n' outputs just the names
-        result = subprocess.run(["rpm", "-qa", "--queryformat", "%{NAME}\n"], 
-                                capture_output=True, text=True)
-        
-        if result.returncode == 0:
-            packages = result.stdout.splitlines()
+# ----------------------------------------------------
+# fast package catalog (used by the GUI)
+# ----------------------------------------------------
+DESKTOP_DIRS = [
+    Path("/usr/share/applications"),
+    Path("/usr/local/share/applications"),
+]
 
-            # filter 
-            clean_list = [
-                p for p in packages 
-                if not p.startswith("lib") 
-                and not p.endswith("-libs") 
-                and not p.endswith("-devel")
-                and not p.endswith("-common")
-            ]
-            
-            return sorted(clean_list)
+# packages hidden from the list (same filter as before)
+def _is_hidden_package(name: str) -> bool:
+    return (name.startswith("lib")
+            or name.endswith("-libs")
+            or name.endswith("-devel")
+            or name.endswith("-common"))
+
+# read only what we need from a .desktop file: returns None for entries that
+# are not real, visible applications
+def _read_desktop_entry(path: Path) -> dict | None:
+    name = icon = None
+    in_entry = False
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("["):
+                    if in_entry:
+                        break  # end of [Desktop Entry], ignore actions
+                    in_entry = (line == "[Desktop Entry]")
+                    continue
+                if not in_entry or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                if key == "NoDisplay" and value.lower() == "true":
+                    return None
+                if key == "Hidden" and value.lower() == "true":
+                    return None
+                if key == "Type" and value != "Application":
+                    return None
+                if key == "Name" and name is None:
+                    name = value
+                elif key == "Icon" and icon is None:
+                    icon = value
+    except OSError:
+        return None
+    return {"name": name, "icon": icon}
+
+def _list_installed_names() -> list[str]:
+    result = subprocess.run(
+        ["rpm", "-qa", "--queryformat", "%{NAME}\n"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
         return []
+    return result.stdout.splitlines()
+
+# ask rpm who owns a single file; returns the package name or None
+def _owner_of(path: Path) -> str | None:
+    try:
+        r = subprocess.run(
+            ["rpm", "-qf", "--queryformat", "%{NAME}\n", str(path)],
+            capture_output=True, text=True,
+        )
+    except OSError:
+        return None
+    if r.returncode != 0:
+        return None  # not owned by any package
+    lines = r.stdout.splitlines()
+    return lines[0] if lines else None
+
+# map desktop files -> owning package
+def _map_desktop_files_to_packages(files: list[Path]) -> dict[str, dict]:
+    if not files:
+        return {}
+
+    owners: list[str | None] = []
+    try:
+        # fast path: ONE rpm call for all files. rpm prints one line per owned
+        # file, but nothing on stdout for unowned files (its error goes to
+        # stderr), so the pairing is only valid if the counts match exactly.
+        r = subprocess.run(
+            ["rpm", "-qf", "--queryformat", "%{NAME}\n"] + [str(f) for f in files],
+            capture_output=True, text=True,
+        )
+        lines = r.stdout.splitlines()
+        if r.returncode == 0 and len(lines) == len(files):
+            owners = list(lines)
+    except OSError:
+        return {}
+
+    if not owners:
+        # slow-but-correct path: one query per file, run in parallel
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            owners = list(pool.map(_owner_of, files))
+
+    apps: dict[str, dict] = {}
+    for desktop_file, pkg in zip(files, owners):
+        if not pkg:
+            continue
+        entry = _read_desktop_entry(desktop_file)
+        if entry is None:
+            continue
+        # keep the first entry that has an icon for this package
+        if pkg not in apps or (not apps[pkg]["icon"] and entry["icon"]):
+            apps[pkg] = entry
+    return apps
+
+# returns {"apps": {pkg: {"name", "icon"}}, "others": [pkg, ...]}
+# "apps" = packages that ship a visible launcher (like Discover would show)
+def get_package_catalog() -> dict:
+    try:
+        desktop_files = []
+        for d in DESKTOP_DIRS:
+            if d.is_dir():
+                desktop_files.extend(sorted(d.glob("*.desktop")))
+
+        # run both rpm queries at the same time
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            names_future = pool.submit(_list_installed_names)
+            apps_future = pool.submit(_map_desktop_files_to_packages, desktop_files)
+            names = names_future.result()
+            apps = apps_future.result()
+
+        all_names = set(names)
+        # a package with a launcher is always shown, even if its name is "lib..."
+        apps = {pkg: info for pkg, info in apps.items() if pkg in all_names}
+        others = sorted(n for n in all_names
+                        if n not in apps and not _is_hidden_package(n))
+        return {"apps": dict(sorted(apps.items())), "others": others}
     except Exception:
-        return []
+        return {"apps": {}, "others": []}
+
+# fetch installed packages (flat list, kept for compatibility)
+def get_installed_packages() -> list:
+    catalog = get_package_catalog()
+    return sorted(set(catalog["apps"]) | set(catalog["others"]))
 
 # ====================================================
 # TESTING BLOCK | Will be removed but works for now!!!

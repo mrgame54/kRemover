@@ -1,5 +1,5 @@
 Name:           kremover
-Version:        0.9.1
+Version:        0.9.2
 Release:        1%{?dist}
 Summary:        Fedora KDE RPM Uninstaller and Data Cleaner
 License:        MIT
@@ -57,3 +57,8 @@ EOF
 /usr/bin/%{name}
 /usr/share/applications/%{name}.desktop
 /usr/share/pixmaps/%{name}.png
+
+%changelog
+* Thu Dec 10 2026 kRemover Maintainer <maintainer@example.com> - 0.9.2-1
+- Much faster package list loading (icons read from .desktop files)
+
